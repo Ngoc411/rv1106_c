@@ -1,0 +1,10 @@
+build/esp_link quiet move_speed -7367 7367 1136 -1136 0 0 speed 100
+policy-npu-nocam:
+build/run_policy_mlp --model /opt/lumi/highlv/src/rv1106/models/rbr1_6699_robust_motion_rknn_20261208
+build/run_policy_mlp --model /opt/lumi/highlv/src/rv1106/models/rbr1_6699_robust_motion_rknn_20261208 --model-test 1000
+policy-npu-cam:
+build/run_with_camera --camera-fps 15 --model models/rbr1_6699_robust_motion_rknn_20261208
+policu-cpu-cam-yolo:
+build/run_with_camera_rl-cpu --model models/rbr1_6699_cpu --camera-fps 15 --yolo-fps 5
+build/run_with_camera_rl-cpu --model models/rbr1_6699_cpu --camera-fps 15 --no-yolo
+build/run_with_camera_rl-cpu --model models/rbr1_3999_cpu --no-camera --no-yolo

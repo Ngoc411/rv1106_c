@@ -1,0 +1,119 @@
+{
+  "about": "Big-wheel 100mm (R=0.049m, 2.5372kg, Option B belly=113.5mm) CPU float32 GRU export of Wheel100 GRU Stand NODELAY update 600 (joint feedback delay 0) (model_600.pt, wheel max_rpm=900, calibrated hip d2ms/v0.18 + knee d4ms/v0.30, layout knee109). Wheel gain 3/42. Needs run_with_camera_rl-cpu_gru.",
+  "rate_hz": 100,
+  "policy": {
+    "type": "cpu",
+    "path": "policy.f32"
+  },
+  "obs": {
+    "terms": [
+      "base_ang_vel",
+      "projected_gravity_xy",
+      {
+        "name": "joint_pos",
+        "ref": {
+          "hip_rad": 0.6834471438435746,
+          "knee_rad": -0.3596689600165708
+        }
+      },
+      "joint_vel",
+      "odom_x_since_stop",
+      "odom_v",
+      "yaw_error_sin_cos",
+      "last_wheel_hip_filtered",
+      "velocity_command",
+      "last_knee_filtered"
+    ],
+    "history": 4,
+    "layout": "knee109",
+    "frame_major": true,
+    "newest_first": true,
+    "normalizer": "host_normalization.json",
+    "pre_scale": null
+  },
+  "commands": {
+    "vx_range": [
+      -0.0,
+      0.0
+    ],
+    "wz_range": [
+      -0.0,
+      0.0
+    ],
+    "vx_slew": 0.5,
+    "wz_slew": 1.5
+  },
+  "joint_zero": {
+    "hip_deg": 134.5,
+    "knee_deg": 65.0
+  },
+  "default_pose": {
+    "hip_rad": 0.6784030034424248,
+    "knee_rad": -0.3370922781378696
+  },
+  "actions": [
+    {
+      "joint": "left_wheel",
+      "scale": 60.0
+    },
+    {
+      "joint": "right_wheel",
+      "scale": 60.0
+    },
+    {
+      "joint": "left_hip",
+      "scale": 0.4363323129985824,
+      "clip": [
+        -6.933712936938169,
+        2.04338979717157
+      ]
+    },
+    {
+      "joint": "right_hip",
+      "scale": 0.4363323129985824,
+      "clip": [
+        -6.933712936938169,
+        2.04338979717157
+      ]
+    },
+    {
+      "joint": "left_knee",
+      "scale": 0.3490658503988659,
+      "clip": [
+        -2.2829724562042677,
+        3.2145575880759814
+      ]
+    },
+    {
+      "joint": "right_knee",
+      "scale": 0.3490658503988659,
+      "clip": [
+        -2.2829724562042677,
+        3.2145575880759814
+      ]
+    }
+  ],
+  "action_clip": 1.0,
+  "action_filter_alpha": [
+    0.5,
+    0.5,
+    0.3,
+    0.3,
+    0.3,
+    0.3
+  ],
+  "gains": {
+    "hip": [
+      20000,
+      120
+    ],
+    "knee": [
+      40000,
+      100
+    ],
+    "wheel": [
+      3,
+      42
+    ]
+  }
+}

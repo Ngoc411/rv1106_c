@@ -1,0 +1,40 @@
+{
+  "about": "CPU float32 RBR1 recovery20 get-up (MuJoCo-Warp 1 kHz, policy 100 Hz): base actor_15_model_600.pt + alternate actor_11_model_600.pt, FORECAST_SELECTOR picks one on the first tick; odometry gated by tilt; vx = wz = 0. 2026-12-06 3D model (joint_zero). README.md of pose100_2499_va_recovery20_fp32",
+  "rate_hz": 100,
+  "policy": {"type": "cpu", "path": "base.f32", "alternate": "alternate.f32", "selector": "selector.f32", "selector_min_pitch_deg": 40.0},
+  "obs": {
+    "terms": [
+      "base_ang_vel",
+      "projected_gravity_xy",
+      {"name": "joint_pos", "ref": {"hip_rad": 0.6487548034144323, "knee_rad": -0.3624907974881257}},
+      "joint_vel",
+      "odom_x_since_stop",
+      "odom_v",
+      "yaw_error_sin_cos",
+      "last_wheel_hip_filtered",
+      "velocity_command",
+      "last_knee_filtered"
+    ],
+    "history": 4,
+    "layout": "knee109",
+    "frame_major": true,
+    "newest_first": true,
+    "odom_gate": {"enable_max_tilt_deg": 10.0, "enable_rate_rad_s": 0.55, "enable_ticks": 35, "keep_max_tilt_deg": 18.0, "keep_rate_rad_s": 1.5, "slew_s": 0.25},
+    "normalizer": "host_normalization.json",
+    "pre_scale": null
+  },
+  "commands": {"vx_range": [0.0, 0.0], "wz_range": [0.0, 0.0]},
+  "joint_zero": {"hip_deg": 134.5, "knee_deg": 65.0},
+  "default_pose": {"hip_rad": 0.6450389213059121, "knee_rad": -0.342077715698498},
+  "actions": [
+    {"joint": "left_wheel", "scale": 60.0},
+    {"joint": "right_wheel", "scale": 60.0},
+    {"joint": "left_hip", "scale": 0.4363323129985824, "clip": [-6.8572480931881685, 2.11985464092157]},
+    {"joint": "right_hip", "scale": 0.4363323129985824, "clip": [-6.8572480931881685, 2.11985464092157]},
+    {"joint": "left_knee", "scale": 0.3490658503988659, "clip": [-2.2686902296417673, 3.228839814638482]},
+    {"joint": "right_knee", "scale": 0.3490658503988659, "clip": [-2.2686902296417673, 3.228839814638482]}
+  ],
+  "action_clip": 1.0,
+  "action_filter_alpha": [0.5, 0.5, 0.3, 0.3, 0.3, 0.3],
+  "gains": {"hip": [20000, 120], "knee": [40000, 100], "wheel": [3, 42]}
+}

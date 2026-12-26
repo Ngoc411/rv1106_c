@@ -1,0 +1,34 @@
+cd ~/rv1106_c
+
+# Step 1: the .pt → a folder holding <NAME>.onnx and policy.json
+# rv1106c_env/bin/python tools/export_proj1_rknn.py <CHECKPOINT.pt> <TMP_FOLDER> <NAME>
+rv1106c_env/bin/python tools/export_proj1_rknn.py ~/Isaac_projects/proj_1/change_logs/<DATE>/<CHANGE>/model/model_5000.pt /tmp/rbr1_5000 rbr1_5000
+
+# Step 2: feed it those two files → the CPU folder
+# rv1106c_env/bin/python tools/export_policy_cpu.py <TMP_FOLDER>/<NAME>.onnx <TMP_FOLDER>/policy.json <CPU_FOLDER>
+rv1106c_env/bin/python tools/export_policy_cpu.py /tmp/rbr1_5000/rbr1_5000.onnx /tmp/rbr1_5000/policy.json models/rbr1_5000_cpu
+
+# A handoff zip (env.yaml, agent.yaml next to the .pt, e.g. height_6500/model_6500.pt): step 1 finds the yaml
+# there by itself. Supported actors: WheelMotionActor (100 -> 4), KneeMotionActor (100 -> 6),
+# HeightKneeMotionActor (101 -> 6: + height input in obs.context, + knees via KneeTransferAction).
+rv1106c_env/bin/python tools/export_proj1_rknn.py ~/x/height_6500/model_6500.pt /tmp/h6500 rbr1_pose100_6500_height
+rv1106c_env/bin/python tools/export_policy_cpu.py /tmp/h6500/rbr1_pose100_6500_height.onnx /tmp/h6500/policy.json models/rbr1_pose100_6500_height_cpu
+
+# Height models on the board: first target with --height-mm (85-110 mm), then hold the gamepad D-pad to ramp it
+
+# stand132 / trial02 (terrain_six_ramp.task:CompactActor + task:StandObservation + task:CadActions, 132 -> 6,
+# DEPLOYMENT_1499_3499.md): same two steps; policy.json gets obs.layout "compact132", two-slope leg scales
+# (scale_neg) and the trained command ramp (commands.vx_slew)
+rv1106c_env/bin/python tools/export_proj1_rknn.py ~/x/trial02_3499/model_3499.pt /tmp/s3499 rbr1_stand132_3499
+rv1106c_env/bin/python tools/export_policy_cpu.py /tmp/s3499/rbr1_stand132_3499.onnx /tmp/s3499/policy.json models/rbr1_stand132_3499_cpu
+
+# trackingRL follow model (handoff zip: model_<N>.pt + agent.yaml + env.yaml; 180 -> 2: vx, wz) for
+# run_policy_mlp_follow: one step, writes <FOLDER>/follow.f32 (needs PyYAML in rv1106c_env)
+rv1106c_env/bin/python tools/export_follow_cpu.py ~/Downloads/trackingRL_2500_wheel_inputs_handoff/model_2500.pt models/trackingRL_2500_follow
+
+# knee109 handoffs (StandingSixActor + KneeHistoryObservation + FullCadAction, 109 -> 6): the same two steps, e.g.
+rv1106c_env/bin/python tools/export_proj1_rknn.py ~/x/2499_motion/model_2499.pt /tmp/p2499 rbr1_pose100_2499
+rv1106c_env/bin/python tools/export_policy_cpu.py /tmp/p2499/rbr1_pose100_2499.onnx /tmp/p2499/policy.json models/rbr1_pose100_2499_cpu
+
+# recovery20 (two actors + selector + odom gate): one step, from the bundle's recovery20/ folder
+rv1106c_env/bin/python tools/export_recovery109.py ~/x/recovery20 models/rbr1_recovery20_cpu --trainer-c
