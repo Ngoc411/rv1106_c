@@ -55,7 +55,8 @@ float policy_mix_limit(float value, float bound);
 /* ---- drive and recover ----
  * Blocked at the start and after a fall (tilt over trip_sin, or the gate off for shut_ticks): the command is 0. Once
  * the gate is back it starts from the measured speed and ramps to 0 with coast_step; driving is allowed again after
- * calm_ticks with the stick let go. */
+ * calm_ticks with the stick let go. calm_ticks < 0: no waiting, it drives again on the first tick with the gate on.
+ * The last input (108) is the height of obs, 0 while blocked or with the gate off. */
 typedef struct {                            /* file order; drive_filter.json is the readable copy */
     float wheel_radius, odom_to_real;       /* odom_v * odom_to_real = real speed (the real wheel is bigger) */
     float trip_sin, shut_ticks, calm_ticks, min_coast;
@@ -63,6 +64,10 @@ typedef struct {                            /* file order; drive_filter.json is 
     float release_stick, centri;            /* centri: limit on |vx| |wz|, m/s^2 */
     float coast_step;                       /* from here on only in 16-value files */
     policy_gate_params_t gate;
+    /* only in 20-value files. Standing with command 0 but rolling away means that the measured tilt is a little
+     * wrong: turn the tilt that the network sees until the robot stays in place. Gains in deg per m and deg per m s,
+     * rate in deg/s, max in deg (0 = off). The gate and the fall detection keep the measured tilt. */
+    float trim_kp, trim_ki, trim_rate, trim_max;
 } policy_drive_params_t;
 
 typedef struct {
@@ -74,6 +79,8 @@ typedef struct {
     bool blocked, coasting, released;
     int on_ticks, off_ticks;                /* since the gate last changed */
     float vx, wz;                           /* the filtered command */
+    int still_ticks;                        /* upright with command 0 */
+    float trim, trim_sum;                   /* deg */
 } policy_drive_t;
 
 /* values: the count floats of the file. False: not a drive model or out of range. */

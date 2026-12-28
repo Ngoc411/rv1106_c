@@ -10,6 +10,8 @@
 #define GATE_FADE 0.04f                 /* weight per tick */
 #define COAST_TICKS 25                  /* gate on for longer than this: odom_v is faded in, use it */
 #define STILL 1e-6f
+#define TRIM_TICKS 50                   /* standing for longer than this: correct the tilt */
+#define TRIM_TILT_SIN 0.14f             /* and leaning less than this (8 deg) */
 
 float policy_mix_limit(float value, float bound)
 {
@@ -115,8 +117,8 @@ void policy_mix_input(const policy_history_t *h, const float *obs, float input[P
 
 bool policy_drive_init(policy_drive_t *d, const float *values, unsigned count)
 {
-    enum { SHORT = 12, FULL = sizeof(d->p) / sizeof(float) };
-    if (count != SHORT && count != FULL)
+    enum { SHORT = 12, TRIM = sizeof(d->p) / sizeof(float), FULL = TRIM - 4 };
+    if (count != SHORT && count != FULL && count != TRIM)
         return false;
     *d = (policy_drive_t){0};
     memcpy(&d->p, values, count * sizeof(*values));
@@ -125,7 +127,9 @@ bool policy_drive_init(policy_drive_t *d, const float *values, unsigned count)
         d->p.gate = (policy_gate_params_t){10, 35, 0.55f};
     }
     policy_drive_reset(d);
-    return policy_gate_valid(&d->p.gate);
+    const policy_drive_params_t *p = &d->p;
+    return policy_gate_valid(&p->gate) && p->trim_kp >= 0 && p->trim_ki >= 0 && p->trim_rate >= 0 &&
+           p->trim_max >= 0 && p->trim_max <= 3;
 }
 
 /* The command arrives ramped: these steps only smooth the start after a fall, so they take the faster rate. */
@@ -166,6 +170,23 @@ static void block(policy_drive_t *d)
     d->vx = d->wz = 0;
 }
 
+/* calm_ticks < 0: command 0 while fallen, then at once the stick's speed, at most min_coast, and the ramp from there */
+static void filter_command_at_once(policy_drive_t *d, const float *obs, float tilt)
+{
+    const policy_drive_params_t *p = &d->p;
+    if (!d->blocked && (tilt > p->trip_sin || d->off_ticks >= (int)p->shut_ticks))
+        block(d);
+    if (!d->blocked) {
+        drive(d, obs);
+        return;
+    }
+    d->vx = d->wz = 0;
+    if (d->gate.on && tilt <= p->trip_sin) {
+        d->blocked = false;
+        d->vx = policy_mix_limit(policy_mix_limit(obs[MIX_CMD_X], p->vx_max), p->min_coast > 0 ? p->min_coast : 0.5f);
+    }
+}
+
 /* Uses the gate and the frame of the previous tick, as in training. */
 static void filter_command(policy_drive_t *d, const float *obs)
 {
@@ -174,6 +195,10 @@ static void filter_command(policy_drive_t *d, const float *obs)
     float tilt = hypotf(last[MIX_GRAV], last[MIX_GRAV + 1]);
     d->on_ticks = d->gate.on ? d->on_ticks + 1 : 0;
     d->off_ticks = d->gate.on ? 0 : d->off_ticks + 1;
+    if (p->calm_ticks < 0) {
+        filter_command_at_once(d, obs, tilt);
+        return;
+    }
 
     if (!d->blocked) {
         if (tilt <= p->trip_sin && d->off_ticks < (int)p->shut_ticks) {
@@ -204,6 +229,24 @@ static void filter_command(policy_drive_t *d, const float *obs)
     slew_command(d, 0, 0);
 }
 
+static void trim_tilt(policy_drive_t *d, float input[POLICY_MIX_OBS])
+{
+    const policy_drive_params_t *p = &d->p;
+    if (!(p->trim_max > 0))
+        return;
+    bool still = d->gate.on && fabsf(input[MIX_CMD_X]) < STILL && fabsf(input[MIX_CMD_W]) < STILL &&
+                 hypotf(input[MIX_GRAV], input[MIX_GRAV + 1]) < TRIM_TILT_SIN;
+    d->still_ticks = still ? d->still_ticks + 1 : 0;
+    if (d->still_ticks > TRIM_TICKS) {
+        float away = input[MIX_ODOM_X] * p->odom_to_real;
+        d->trim_sum = policy_mix_limit(d->trim_sum + p->trim_ki * away * TICK_S, p->trim_max);
+        float target = policy_mix_limit(p->trim_kp * away + d->trim_sum, p->trim_max);
+        d->trim += policy_mix_limit(target - d->trim, p->trim_rate * TICK_S);
+    }
+    for (int f = 0; f < POLICY_MIX_HISTORY; ++f)
+        input[f * POLICY_MIX_FRAME + MIX_GRAV] += d->trim * (float)(M_PI / 180);
+}
+
 void policy_drive_step(policy_drive_t *d, const float obs[POLICY_MIX_OBS], float input[POLICY_MIX_OBS])
 {
     policy_gate_gravity(&d->gate, obs);
@@ -219,4 +262,7 @@ void policy_drive_step(policy_drive_t *d, const float obs[POLICY_MIX_OBS], float
                                              (v[2] + v[3]) * 0.5f);
     policy_gate_push(&d->gate, &d->history, frame);
     policy_mix_input(&d->history, obs, input);
+    if (d->gate.on && !d->blocked)
+        input[POLICY_MIX_OBS - 1] = obs[POLICY_MIX_OBS - 1];
+    trim_tilt(d, input);
 }

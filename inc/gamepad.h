@@ -7,7 +7,7 @@
  *     right stick left/right -> wz   (left = +wz, counter-clockwise, the gyro_z frame)
  *     right stick up/down    -> not used yet
  *     D-pad up/down (Y)      -> height: held at Y = +1 the height target keeps rising, held at Y = -1 it keeps
- *                               falling, HEIGHT_RATE_MM_S, between HEIGHT_MIN_MM and HEIGHT_MAX_MM (models with a
+ *                               falling, within the limits of policy_height_t (models with a
  *                               height_input term only). Y as Linux ABS_HAT0Y: up = -1, down = +1;
  *                               GAMEPAD_SIGN_HEIGHT flips it.
  *     GAMEPAD_STOP_BUTTON (316) -> pressed and released: the model stops, torque stays on (legs hold, wheels 0)
@@ -166,7 +166,7 @@ int gamepad_receiver_start(gamepad_receiver_t *rx);
 void gamepad_receiver_command(gamepad_receiver_t *rx, double out[CMD_COUNT]);
 
 /* Height direction from the D-pad while held: +1 raise, -1 lower, 0 (also when the receiver is lost).
- * The runner moves its height target by this x HEIGHT_RATE_MM_S each second. */
+ * The runner moves its height target by this x its rate (policy_height_t) each second. */
 int gamepad_receiver_height(gamepad_receiver_t *rx);
 
 /* The receiver is open and sent a report within GAMEPAD_TIMEOUT_S. */

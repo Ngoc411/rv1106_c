@@ -7,5 +7,5 @@
 
 int main(int argc, char **argv)
 {
-    return follow_alg_main(argc, argv, POLICY_CPU_MLP, MODEL_MLP_CPU);
+    return follow_alg_main(argc, argv, MODEL_MLP_CPU);
 }

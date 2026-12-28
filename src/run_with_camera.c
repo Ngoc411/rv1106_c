@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #include "policy_json.h"
 #ifdef POLICY_CPU_LAUNCHER
-#include "policy_cpu.h"
+#include "run_policy.h"
 #endif
 
 #include <arpa/inet.h>

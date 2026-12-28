@@ -36,12 +36,16 @@ import sys
 import tempfile
 
 # ---------------- what to build ----------------
+# the runner in every run_policy program: MLP, GRU, NPU and LQR models (policy.type of policy.json)
 POLICY_RUNNER = [
-    "src/run_policy_mlp.c", "src/policy_config.c", "src/policy_json.c", "src/policy_lqr.c",
-    "src/policy_mlp.c", "src/policy_log.c", "src/cpu_bench.c", "src/esp_link.c", "src/uart.c", "src/gamepad.c",
+    "src/run_policy.c", "src/policy_config.c", "src/policy_json.c", "src/policy_mlp.c", "src/policy_lqr.c",
+    "src/policy_log.c", "src/policy_cpu.c", "src/policy_switch.c", "src/policy_drive.c", "src/policy_npu.c",
+    "src/policy_rknn.c", "src/rknn_lib.c", "src/cpu_bench.c", "src/esp_link.c", "src/uart.c", "src/gamepad.c",
     "src/mpu9265.c", "src/imu_calib.c", "src/spi.c",
 ]
-CPU_POLICY_RUNNER = POLICY_RUNNER + ["src/policy_cpu.c", "src/policy_drive.c", "src/policy_switch.c"]
+# in a static program this loads librknnmrt instead of dlopen
+STATIC_POLICY_RUNNER = POLICY_RUNNER + ["src/elf_loader.c", "src/uclibc_compat.c"]
+STATIC_LIBS = ["-lm", "-lpthread"]
 # program name -> (source files, extra libraries). List the file with main() and every library
 # file it uses. To add a program, add a line here.
 TARGETS = {
@@ -51,23 +55,21 @@ TARGETS = {
     "mpu9265":  (["src/mpu9265_main.c", "src/mpu9265.c", "src/imu_calib.c", "src/spi.c"], ["-lm", "-lpthread"]),
     "ping_all": (["src/ping_all.c", "src/esp_link.c", "src/uart.c"], ["-lm"]),
     "run_with_camera": (["src/run_with_camera.c", "src/policy_json.c"], ["-lm"]),
-    "run_policy_mlp": (POLICY_RUNNER + ["src/policy_rknn.c", "src/elf_loader.c", "src/uclibc_compat.c"],
-                       ["-lm", "-lpthread"]),
-    "run_policy_mlp_cpu": (CPU_POLICY_RUNNER + ["src/run_policy_mlp_cpu.c"], ["-lm", "-lpthread"]),
-    "run_policy_gru_cpu": (CPU_POLICY_RUNNER + ["src/run_policy_gru_cpu.c"], ["-lm", "-lpthread"]),
-    "run_policy_gru_switch_cpu": (CPU_POLICY_RUNNER + ["src/run_policy_gru_switch_cpu.c"], ["-lm", "-lpthread"]),
-    "run_policy_gru_npu": (CPU_POLICY_RUNNER + ["src/run_policy_gru_npu.c", "src/policy_npu.c"], []),
-    "run_with_camera_rl-cpu": (CPU_POLICY_RUNNER + ["src/run_with_camera.c", "src/run_with_camera_rl-cpu.c"],
-                            ["-lm", "-lpthread"]),
-    "run_policy_gru_follow_alg": (CPU_POLICY_RUNNER + ["src/run_policy_gru_follow_alg.c", "src/follow_alg.c",
-                                                       "src/camera_yolo.c"], []),
-    "run_policy_mlp_follow_alg": (CPU_POLICY_RUNNER + ["src/run_policy_mlp_follow_alg.c", "src/follow_alg.c",
-                                                       "src/camera_yolo.c"], []),
-    "run_policy_mlp_follow": (CPU_POLICY_RUNNER + ["src/run_policy_mlp_follow.c", "src/camera_yolo.c"], []),
+    "run_policy_mlp": (STATIC_POLICY_RUNNER + ["src/run_policy_mlp.c"], STATIC_LIBS),
+    "run_policy_mlp_cpu": (STATIC_POLICY_RUNNER + ["src/run_policy_mlp_cpu.c"], STATIC_LIBS),
+    "run_policy_gru_cpu": (STATIC_POLICY_RUNNER + ["src/run_policy_gru_cpu.c"], STATIC_LIBS),
+    "run_policy_gru_switch_cpu": (STATIC_POLICY_RUNNER + ["src/run_policy_gru_switch_cpu.c"], STATIC_LIBS),
+    "run_policy_gru_npu": (STATIC_POLICY_RUNNER + ["src/run_policy_gru_npu.c"], STATIC_LIBS),
+    "run_with_camera_rl-cpu": (STATIC_POLICY_RUNNER + ["src/run_with_camera.c", "src/run_with_camera_rl-cpu.c"],
+                               STATIC_LIBS),
+    "run_policy_gru_follow_alg": (POLICY_RUNNER + ["src/run_policy_gru_follow_alg.c", "src/follow_alg.c",
+                                                   "src/camera_yolo.c"], []),
+    "run_policy_mlp_follow_alg": (POLICY_RUNNER + ["src/run_policy_mlp_follow_alg.c", "src/follow_alg.c",
+                                                   "src/camera_yolo.c"], []),
+    "run_policy_mlp_follow": (POLICY_RUNNER + ["src/run_policy_mlp_follow.c", "src/camera_yolo.c"], []),
     "camera_stream": (["src/camera_stream.c", "src/camera_yolo.c"], []),
 }
-UCLIBC = ["run_policy_gru_follow_alg", "run_policy_mlp_follow_alg", "run_policy_mlp_follow", "run_policy_gru_npu",
-          "camera_stream"]      # programs that dlopen the board's libraries
+UCLIBC = ["run_policy_gru_follow_alg", "run_policy_mlp_follow_alg", "run_policy_mlp_follow", "camera_stream"]      # programs that dlopen the board's libraries
 
 # ---------------- compiler ----------------
 TARGET = ["-target", "arm-linux-musleabihf", "-mcpu=cortex_a7"]    # the RV1106's ARM Cortex-A7, Linux
@@ -75,7 +77,7 @@ CFLAGS = ["-O2", "-s", "-Wall", "-Wextra", "-std=gnu11", "-Iinc"]  # optimise, n
 OUT_DIR = "build"
 
 # ---------------- board (for "upload") ----------------
-BOARD = "root@10.10.61.32"
+BOARD = "root@10.10.61.27"
 BOARD_PASSWORD = "luckfox"
 BOARD_DIR = "/root/rv1106_c/build"
 BOARD_HOSTKEY = "SHA256:9vWiSmlZsIJHYJ6nBpsYjBWbI/TayFIziuNO4J3xRGg"  # the board's ssh key ("" = ask PuTTY)
@@ -135,17 +137,11 @@ def build(name, cc):
         print("%-10s FAILED: missing %s" % (name, ", ".join(missing)))
         return False
     out = os.path.join(OUT_DIR, name)
-    flags = {
-        "run_policy_mlp": ["-DPOLICY_STATIC_RKNN", "-ffp-contract=off"],
-        "run_policy_mlp_cpu": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_gru_cpu": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_gru_switch_cpu": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_gru_npu": ["-DPOLICY_CPU_RUNNER", "-DPOLICY_NPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_gru_follow_alg": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_mlp_follow_alg": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_policy_mlp_follow": ["-DPOLICY_CPU_RUNNER", "-ffp-contract=off"],
-        "run_with_camera_rl-cpu": ["-DPOLICY_CPU_RUNNER", "-DPOLICY_CPU_LAUNCHER", "-ffp-contract=off"],
-    }.get(name, [])
+    flags = ["-ffp-contract=off"] if "src/run_policy.c" in sources else []
+    if "src/elf_loader.c" in sources:
+        flags.append("-DPOLICY_STATIC_RKNN")
+    if name == "run_with_camera_rl-cpu":
+        flags.append("-DPOLICY_CPU_LAUNCHER")
     if name in UCLIBC:
         code, messages = build_uclibc(cc, flags, sources, out)
     else:

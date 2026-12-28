@@ -7,7 +7,7 @@
  *       -> ByteTrack (C port of the handoff's tracker without ReID) -> the followed track
  *       -> one report per detector frame through a pipe; optional MJPEG preview (--stream PORT) and
  *          recording of the same frames to an .mkv (--record)
- *   this process (the balance runner, SCHED_FIFO): run_policy_cpu_main's control loop calls follow_command()
+ *   this process (the balance runner, SCHED_FIFO): run_policy_main's control loop calls follow_command()
  *       every cycle: IMU pitch/yaw history, wheel ground speeds and the camera reports -> one 18-value frame
  *       every 50 ms, 10 frames oldest first -> trackingRL follow MLP (CPU) -> [vx, wz] clamped to the limits,
  *       low-pass filtered (--follow-vx-alpha, --follow-wz-alpha; default off), slewed as in training
@@ -24,6 +24,7 @@
 #include "config/robot.h"
 #include "config/runner.h"
 #include "policy_cpu.h"
+#include "run_policy.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -1682,7 +1683,7 @@ static void resolve(char out[PATH_MAX], const char *path)
     if (slash)
         *slash = 0;
     slash = strrchr(here, '/');
-    if (slash && strcmp(slash + 1, "build") == 0)
+    if (slash && strncmp(slash + 1, "build", 5) == 0)
         *slash = 0;
     if (strlen(here) + strlen(path) + 2 > PATH_MAX) {
         snprintf(out, PATH_MAX, "%s", path);
@@ -1783,7 +1784,7 @@ int main(int argc, char **argv)
     run_policy_set_default_model(MODEL_MLP_CPU);
     run_policy_set_limits(&o.limits);
     if (!camera) {
-        int code = run_policy_cpu_main(n_runner, runner);
+        int code = run_policy_main(n_runner, runner);
         free(runner);
         return code;
     }
@@ -1881,7 +1882,7 @@ int main(int argc, char **argv)
         code = 0;
     } else {
         run_policy_set_command_hook(follow_command, &f);
-        code = run_policy_cpu_main(n_runner, runner);
+        code = run_policy_main(n_runner, runner);
         run_policy_set_command_hook(NULL, NULL);
     }
 

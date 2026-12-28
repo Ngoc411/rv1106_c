@@ -1,4 +1,4 @@
-/* CPU-only RBR1 inference backend for the shared policy loop. */
+/* CPU inference backend (policy.json type "cpu") for the shared policy loop. */
 #include "policy_cpu.h"
 #include "policy_switch.h"
 
@@ -27,8 +27,16 @@
  *               hidden -> MLP 0 -> MLP 1 -> MLP 2 (ELU) -> actions (linear), weights then biases per layer.
  *               One GRU step per control tick; the hidden state starts at zero when the model is opened.
  *
+ *   "RBR1NET\1"  any actor, layer after layer (tools/export_net.py writes it): uint32 inputs, actions, layers; per
+ *               layer uint32 type (0 dense, 1 GRU, 2 LSTM), outputs, activation (NET_ACTIVATIONS; 0 for GRU and
+ *               LSTM); then mean[inputs] and std[inputs], applied after host_normalization.json; then the weights
+ *               of each layer: dense weights [outputs][inputs], biases; GRU and LSTM as torch.nn.GRU / LSTM,
+ *               weight_ih [g outputs][inputs], weight_hh [g outputs][outputs], bias_ih, bias_hh, g = 3 gates r, z, n
+ *               or 4 gates i, f, g, o. States start at zero.
+ *
  *   "RBR1MIX\1"  uint32 count, float32 [count], then whole RBR1GRU files. The count tells the kind:
- *               12, 16          one GRU behind a command filter: drive and recover (policy_drive.h)
+ *               12, 16, 20      one GRU behind a command filter: drive and recover (policy_drive.h); 20: with the
+ *                               tilt correction
  *               14, 17          terrain GRU, recovery GRU, switched by a rule (policy_switch.h)
  *               15, 18          the same, then the weights of a trained selector (policy_switch.h)
  *               In these GRUs the normalizer is mean and 1 / std.
@@ -36,10 +44,22 @@
  *               float32 offset[6] (added to its actions: its default pose seen from the recovery GRU's), low[6],
  *               high[6] (limits of the sum), mean[109], 1 / std[109] of its inputs, then a whole "RBR1F32\3" or
  *               "RBR1GRU\1" (that one with mean 0, std 1). */
-enum { MAX_HIDDEN = 1024, MAX_MIX_VALUES = 18 };
+enum { MAX_HIDDEN = 1024, MAX_MIX_VALUES = 20 };
+
+typedef enum { NET_DENSE, NET_GRU, NET_LSTM } net_type_t;
+typedef enum { NET_LINEAR, NET_ELU, NET_RELU, NET_TANH, NET_SIGMOID, NET_SILU, NET_ACTIVATIONS } net_activation_t;
+enum { MAX_LAYERS = 16 };
+
+typedef struct {
+    uint32_t type, in, out, activation;
+    const float *w, *b, *wh, *bh;
+    float *state;                           /* GRU: h; LSTM: h, then c */
+} net_layer_t;
 
 struct policy_cpu {
     uint32_t obs, actions;
+    net_layer_t *net;                       /* RBR1NET, with g_mean and g_std; else NULL */
+    uint32_t layers;
     uint32_t drive[3], yaw[2], features;    /* layer sizes; features = drive[2] + yaw[1] + frame */
     const float *d0_w, *d0_b, *d1_w, *d1_b, *d2_w, *d2_b, *y0_w, *y0_b, *y1_w, *y1_b, *out_w, *out_b;
     bool gru;                               /* RBR1GRU: the fields below */
@@ -54,17 +74,29 @@ struct policy_cpu {
     float values[];
 };
 
-static policy_cpu_kind_t required_kind = POLICY_CPU_MLP;
 static const policy_cpu_t *mix_model;       /* the open RBR1MIX model, for policy_cpu_locked */
 
-void policy_cpu_require(policy_cpu_kind_t kind)
+const char *policy_cpu_name(const policy_cpu_t *model)
 {
-    required_kind = kind;
+    if (model->mix || model->filter)
+        return "GRU with switch or command filter (RBR1MIX)";
+    return model->gru ? "GRU" : model->net ? "network (RBR1NET)" : "MLP";
 }
 
-bool policy_cpu_is_gru(const policy_cpu_t *model)
+static void reset_states(policy_cpu_t *d)
 {
-    return model && (model->gru || model->mix);
+    if (d && d->gru)
+        memset(d->state, 0, d->hidden * sizeof(*d->state));
+}
+
+void policy_cpu_reset(policy_cpu_t *d)
+{
+    reset_states(d);
+    reset_states(d->recovery);
+    d->last_run = 0;                        /* RBR1MIX: the next step starts over */
+    for (uint32_t i = 0; i < d->layers; ++i)
+        if (d->net[i].state)
+            memset(d->net[i].state, 0, d->net[i].type * d->net[i].out * sizeof(float));
 }
 
 _Static_assert(sizeof(float) == 4, "CPU model requires 32-bit float");
@@ -175,6 +207,7 @@ static policy_cpu_t *mlp_open(const policy_config_t *cfg, FILE *file, const char
     for (size_t i = 0; loaded && i < 5; ++i)
         loaded = sizes[i] >= 1 && sizes[i] <= MAX_HIDDEN;
     bool matches = !loaded || (io[0] == cfg->n_obs && io[1] == cfg->n_actions);
+    loaded = loaded && io[0] >= POLICY_CPU_FRAME;   /* the yaw branch reads the first 25 inputs */
     loaded = loaded && matches;
     policy_cpu_t *d = NULL;
     if (loaded) {
@@ -212,6 +245,69 @@ static policy_cpu_t *mlp_open(const policy_config_t *cfg, FILE *file, const char
                      io[0], io[1], cfg->n_obs, cfg->n_actions);
         else
             snprintf(error, POLICY_ERROR_SIZE, "invalid or unreadable RBR1 CPU weights %.410s", path);
+        return NULL;
+    }
+    return d;
+}
+
+/* RBR1NET after its header: see the top of this file */
+static policy_cpu_t *net_open(const policy_config_t *cfg, FILE *file, const char *path, char error[POLICY_ERROR_SIZE])
+{
+    static const size_t gates[] = {[NET_DENSE] = 1, [NET_GRU] = 3, [NET_LSTM] = 4};
+    uint32_t io[3], shape[MAX_LAYERS][3];
+    bool loaded = fread(io, sizeof(*io), 3, file) == 3 && io[0] >= 1 && io[0] <= POLICY_CPU_MAX_OBS && io[2] >= 1 &&
+                  io[2] <= MAX_LAYERS && fread(shape, sizeof(*shape), io[2], file) == io[2];
+    size_t count = 2 * (size_t)io[0], states = 0;
+    for (size_t i = 0, in = io[0]; loaded && i < io[2]; in = shape[i++][1]) {
+        const uint32_t type = shape[i][0], out = shape[i][1];
+        loaded = type <= NET_LSTM && out >= 1 && out <= MAX_HIDDEN && shape[i][2] < NET_ACTIVATIONS &&
+                 (type == NET_DENSE || shape[i][2] == NET_LINEAR);
+        if (!loaded)
+            break;
+        count += gates[type] * out * (in + 1);
+        if (type != NET_DENSE)
+            count += gates[type] * out * ((size_t)out + 1);
+        states += type * out;               /* GRU 1, LSTM 2 */
+    }
+    loaded = loaded && shape[io[2] - 1][1] == io[1];
+    if (loaded && (io[0] != cfg->n_obs || io[1] != cfg->n_actions)) {
+        snprintf(error, POLICY_ERROR_SIZE, "network weights are %u inputs -> %u actions, policy.json %zu -> %zu",
+                 io[0], io[1], cfg->n_obs, cfg->n_actions);
+        return NULL;
+    }
+    policy_cpu_t *d = loaded ? calloc(1, sizeof(*d) + (count + states) * sizeof(float)) : NULL;
+    loaded = d && (d->net = calloc(io[2], sizeof(*d->net))) && read_floats(file, d->values, count) &&
+             fgetc(file) == EOF && !ferror(file);
+    if (loaded) {
+        d->obs = io[0];
+        d->actions = io[1];
+        d->layers = io[2];
+        const float *next = d->values;
+        float *state = d->values + count;
+        d->g_mean = next, next += io[0];
+        d->g_std = next, next += io[0];
+        for (size_t i = 0; loaded && i < io[0]; ++i)
+            loaded = d->g_std[i] != 0;
+        for (size_t i = 0, in = io[0]; loaded && i < io[2]; in = shape[i++][1]) {
+            net_layer_t *l = d->net + i;
+            const size_t out = shape[i][1], rows = gates[shape[i][0]] * out;
+            *l = (net_layer_t){.type = shape[i][0], .in = (uint32_t)in, .out = (uint32_t)out,
+                               .activation = shape[i][2]};
+            l->w = next, next += rows * in;
+            loaded = pack(l->w, in, rows);
+            if (l->type != NET_DENSE) {
+                l->wh = next, next += rows * out;
+                loaded = loaded && pack(l->wh, out, rows);
+                l->state = state, state += l->type * out;
+            }
+            l->b = next, next += rows;
+            if (l->type != NET_DENSE)
+                l->bh = next, next += rows;
+        }
+    }
+    if (!loaded) {
+        policy_cpu_close(d);
+        snprintf(error, POLICY_ERROR_SIZE, "invalid or unreadable RBR1NET weights %.410s", path);
         return NULL;
     }
     return d;
@@ -321,13 +417,10 @@ bool policy_cpu_locked(void)
 
 policy_cpu_t *policy_cpu_open_file(const policy_config_t *cfg, const char *path, char error[POLICY_ERROR_SIZE])
 {
-    bool rbr1 = cfg->layout != POLICY_LAYOUT_PLAIN || (cfg->n_frame == POLICY_CPU_FRAME && cfg->history == 4 &&
-                                 cfg->n_context <= 8);
-    if (!cfg->cpu || !rbr1 || !cfg->frame_major || !cfg->newest_first || !cfg->mean ||
-        cfg->n_obs > POLICY_CPU_MAX_OBS || cfg->n_actions > POLICY_CPU_MAX_ACTIONS || cfg->n_actions < 2) {
-        snprintf(error, POLICY_ERROR_SIZE, "CPU model requires a normalized RBR1 policy with four newest-first "
-                 "25-value frames (plus up to 8 context values) or obs layout compact132, and 2 to %d actions",
-                 POLICY_CPU_MAX_ACTIONS);
+    /* any observation of the size of the weights file; how it is built is up to policy.json */
+    if (!cfg->cpu || cfg->n_obs > POLICY_CPU_MAX_OBS || cfg->n_actions > POLICY_CPU_MAX_ACTIONS) {
+        snprintf(error, POLICY_ERROR_SIZE, "a CPU model has at most %d inputs and %d actions (policy.json: %zu, %zu)",
+                 POLICY_CPU_MAX_OBS, POLICY_CPU_MAX_ACTIONS, cfg->n_obs, cfg->n_actions);
         return NULL;
     }
     FILE *file = fopen(path, "rb");
@@ -338,21 +431,14 @@ policy_cpu_t *policy_cpu_open_file(const policy_config_t *cfg, const char *path,
     char header[8];
     bool have_header = fread(header, 1, sizeof(header), file) == sizeof(header);
     bool mix = have_header && memcmp(header, "RBR1MIX\1", 8) == 0;
-    bool gru = mix || (have_header && memcmp(header, "RBR1GRU\1", 8) == 0);
-    if (gru != (required_kind == POLICY_CPU_GRU)) {
-        fclose(file);
-        snprintf(error, POLICY_ERROR_SIZE, gru ? "%.400s is a GRU model: run it with build/run_policy_gru_cpu"
-                                               : "%.400s is not a GRU model (RBR1GRU): run_policy_gru_cpu runs "
-                                                 "only GRU models", path);
-        return NULL;
-    }
-    if (gru) {
-        policy_cpu_t *d = mix ? mix_open(cfg, file, path, error) : gru_open(cfg, file, path, true, error);
-        fclose(file);
-        return d;
-    }
     policy_cpu_t *d = NULL;
-    if (have_header)
+    if (mix)
+        d = mix_open(cfg, file, path, error);
+    else if (have_header && memcmp(header, "RBR1GRU\1", 8) == 0)
+        d = gru_open(cfg, file, path, true, error);
+    else if (have_header && memcmp(header, "RBR1NET\1", 8) == 0)
+        d = net_open(cfg, file, path, error);
+    else if (have_header)
         d = mlp_open(cfg, file, path, header, true, error);
     else
         snprintf(error, POLICY_ERROR_SIZE, "invalid or unreadable RBR1 CPU weights %.410s", path);
@@ -371,6 +457,7 @@ void policy_cpu_close(policy_cpu_t *model)
     free(model->mix);
     free(model->filter);
     free(model->driver);
+    free(model->net);
     policy_cpu_close(model->recovery);
     free(model);
 }
@@ -541,6 +628,60 @@ static void gru_run(policy_cpu_t *d, const float *obs, double *actions)
         actions[i] = out[i];
 }
 
+static void activate(uint32_t activation, float *v, size_t n)
+{
+    switch ((net_activation_t)activation) {
+    case NET_ELU: elu(v, n); break;
+    case NET_RELU: for (size_t i = 0; i < n; ++i) v[i] = v[i] > 0 ? v[i] : 0; break;
+    case NET_TANH: for (size_t i = 0; i < n; ++i) v[i] = tanhf(v[i]); break;
+    case NET_SIGMOID: for (size_t i = 0; i < n; ++i) v[i] = sigmoid(v[i]); break;
+    case NET_SILU: for (size_t i = 0; i < n; ++i) v[i] *= sigmoid(v[i]); break;
+    case NET_LINEAR:
+    case NET_ACTIVATIONS: break;
+    }
+}
+
+/* torch.nn.LSTM, gates i, f, g, o: c' = f c + i tanh(g), h' = o tanh(c') */
+static void lstm_update(const float *wi, const float *wh, float *state, size_t n)
+{
+    float *cell = state + n;
+    for (size_t j = 0; j < n; ++j) {
+        float i = sigmoid(wi[j] + wh[j]), f = sigmoid(wi[n + j] + wh[n + j]);
+        float g = tanhf(wi[2 * n + j] + wh[2 * n + j]), o = sigmoid(wi[3 * n + j] + wh[3 * n + j]);
+        cell[j] = f * cell[j] + i * g;
+        state[j] = o * tanhf(cell[j]);
+    }
+}
+
+static void net_run(policy_cpu_t *d, const float *obs, double *actions)
+{
+    float a[MAX_HIDDEN], b[MAX_HIDDEN], wi[4 * MAX_HIDDEN], wh[4 * MAX_HIDDEN], *spare = a;
+    _Static_assert((int)POLICY_CPU_MAX_OBS <= (int)MAX_HIDDEN, "the inputs fit in a layer buffer");
+    for (size_t i = 0; i < d->obs; ++i)
+        b[i] = (obs[i] - d->g_mean[i]) / d->g_std[i];
+    const float *x = b;
+    for (uint32_t i = 0; i < d->layers; ++i) {
+        const net_layer_t *l = d->net + i;
+        if (l->type == NET_DENSE) {
+            layer(l->w, l->b, x, l->in, spare, l->out);
+            activate(l->activation, spare, l->out);
+            x = spare;
+            spare = spare == a ? b : a;
+            continue;
+        }
+        const size_t rows = (l->type == NET_GRU ? 3 : 4) * (size_t)l->out;
+        layer(l->w, l->b, x, l->in, wi, rows);
+        layer(l->wh, l->bh, l->state, l->out, wh, rows);
+        if (l->type == NET_GRU)
+            policy_gru_update(wi, wh, l->state, l->out);
+        else
+            lstm_update(wi, wh, l->state, l->out);
+        x = l->state;
+    }
+    for (size_t i = 0; i < d->actions; ++i)
+        actions[i] = x[i];
+}
+
 static void mlp_run(const policy_cpu_t *d, const float *obs, double *actions)
 {
     float h0[MAX_HIDDEN], h1[MAX_HIDDEN], y0[MAX_HIDDEN], features[2 * MAX_HIDDEN + POLICY_CPU_FRAME];
@@ -630,11 +771,12 @@ void policy_cpu_run(policy_cpu_t *d, const float *obs, double *actions)
         mix_run(d, obs, actions);
         return;
     }
-    if (d->gru) {
+    if (d->gru)
         gru_run(d, obs, actions);
-        return;
-    }
-    mlp_run(d, obs, actions);
+    else if (d->net)
+        net_run(d, obs, actions);
+    else
+        mlp_run(d, obs, actions);
 }
 
 /* ---- recovery20 selector (FORECAST_SELECTOR.pt as RBSEL001, README of pose100_2499_va_recovery20) ---------- */

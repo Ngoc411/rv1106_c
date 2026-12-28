@@ -56,7 +56,7 @@ const char *imu_calib_path(void)
         return "imu_calib.txt";
     *slash = 0;
     slash = strrchr(path, '/');
-    if (slash && strcmp(slash + 1, "build") == 0)
+    if (slash && strncmp(slash + 1, "build", 5) == 0)
         *slash = 0;
     strcat(path, "/imu_calib.txt");
     return path;

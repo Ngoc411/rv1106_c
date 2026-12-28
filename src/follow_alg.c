@@ -7,7 +7,7 @@
  *       V4L2 /dev/video11 NV12 640x480 (the calibrated image) + librkaiq 3A -> YOLOv8n person on the NPU
  *       -> ByteTrack (no ReID) -> the followed track -> one report per detector frame through a pipe;
  *       optional MJPEG preview (--stream PORT) and recording (--record), with the keep-distance line in yellow
- *   this process (the balance runner, SCHED_FIFO): run_policy_cpu_main's control loop calls follow_command()
+ *   this process (the balance runner, SCHED_FIFO): run_policy_main's control loop calls follow_command()
  *       every cycle (100 Hz): camera height and tilt from the joints and the IMU (kept 2.5 s, so each camera
  *       frame is judged with the pose at its capture), the camera reports, and every 20 ms (50 Hz) the PIDs
  *       -> the balance policy's vx and wz command (replaces the gamepad's).
@@ -1815,7 +1815,7 @@ static void resolve(char out[PATH_MAX], const char *path)
     if (slash)
         *slash = 0;
     slash = strrchr(here, '/');
-    if (slash && strcmp(slash + 1, "build") == 0)
+    if (slash && strncmp(slash + 1, "build", 5) == 0)
         *slash = 0;
     if (strlen(here) + strlen(path) + 2 > PATH_MAX) {
         snprintf(out, PATH_MAX, "%s", path);
@@ -1826,7 +1826,7 @@ static void resolve(char out[PATH_MAX], const char *path)
     strcat(out, path);
 }
 
-int follow_alg_main(int argc, char **argv, policy_cpu_kind_t kind, const char *model)
+int follow_alg_main(int argc, char **argv, const char *model)
 {
     follow_options_t o = {.yolo_model = YOLO_MODEL, .yolo_fps = FOLLOW_YOLO_FPS, .limits = FOLLOW_LIMITS,
                           .stream_fps = PREVIEW_FPS, .keep_distance = KEEP_DISTANCE, .dead_zone = DEAD_ZONE, .wz_pid = {WZ_KP, WZ_KI, WZ_KD},
@@ -1906,11 +1906,10 @@ int follow_alg_main(int argc, char **argv, policy_cpu_kind_t kind, const char *m
     }
     if (help)
         usage(argv[0], model);
-    policy_cpu_require(kind);
     run_policy_set_default_model(model);
     run_policy_set_limits(&o.limits);
     if (!camera) {
-        int code = run_policy_cpu_main(n_runner, runner);
+        int code = run_policy_main(n_runner, runner);
         free(runner);
         return code;
     }
@@ -2009,7 +2008,7 @@ int follow_alg_main(int argc, char **argv, policy_cpu_kind_t kind, const char *m
         code = 0;
     } else {
         run_policy_set_command_hook(follow_command, &f);
-        code = run_policy_cpu_main(n_runner, runner);
+        code = run_policy_main(n_runner, runner);
         run_policy_set_command_hook(NULL, NULL);
     }
 

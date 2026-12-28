@@ -11,12 +11,13 @@
  * Observation, gains, gamepad, logging and the other options are the same as run_policy_gru_switch_cpu (see --help).
  * The board has one NPU: a camera program with YOLO running at the same time delays the control loop.
  * The files of a model folder and how it runs: policy_npu.h.
+ * With --model it runs every other model folder too (cpu, rknn, lqr), as all run_policy_* programs.
  */
 #include "config/runner.h"
-#include "policy_cpu.h"
+#include "run_policy.h"
 
 int main(int argc, char **argv)
 {
     run_policy_set_default_model(MODEL_GRU_NPU);
-    return run_policy_cpu_main(argc, argv);
+    return run_policy_main(argc, argv);
 }

@@ -1204,7 +1204,7 @@ static void resolve(char out[PATH_MAX], const char *path)
     if (slash)
         *slash = 0;
     slash = strrchr(here, '/');
-    if (slash && strcmp(slash + 1, "build") == 0)
+    if (slash && strncmp(slash + 1, "build", 5) == 0)
         *slash = 0;
     if (strlen(here) + strlen(path) + 2 > PATH_MAX) {
         snprintf(out, PATH_MAX, "%s", path);

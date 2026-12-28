@@ -41,7 +41,7 @@
 #define HEIGHT_RATE_MM_S 25.0           /* mm/s */
 
 /* ---- motors ---- */
-#define MAX_WHEEL_RPM 572               /* 572 rpm on the 50 mm wheel = 3.0 m/s */
+#define MAX_WHEEL_RPM 1000              /* 1000 rpm on the 50 mm wheel = 5.2 m/s; was 572 (3.0 m/s) until 2026-12-28 */
 
 /* The limits of one run, handed to the command sources, the model and the follow controllers. */
 typedef struct {

@@ -45,6 +45,8 @@ const obs_definition_t POLICY_TERMS[OBS_TERM_COUNT] = {
                                      {"last_af0", "last_af1", "last_af2", "last_af3"}},
     [OBS_HEIGHT_INPUT] = {"height_input", 1, OBS_NEEDS_HEIGHT, {"height_input"}},
     [OBS_LAST_KNEE_FILTERED] = {"last_knee_filtered", 2, OBS_NEEDS_FILTER, {"last_af4", "last_af5"}},
+    [OBS_LAST_RAW] = {"last_action_raw", 0, 0, {NULL}},
+    [OBS_CONSTANT] = {"constant", 0, 0, {NULL}},
 };
 #undef ODOM
 #undef CMD
@@ -52,11 +54,14 @@ const obs_definition_t POLICY_TERMS[OBS_TERM_COUNT] = {
 
 static void column_name(const obs_term_t *term, size_t sub, char *out, size_t size)
 {
-    const char *column = POLICY_TERMS[term->kind].columns[sub];
+    if (term->custom)
+        sub = term->select[sub];
+    const char *column = sub < ESP_ACTION_COUNT ? POLICY_TERMS[term->kind].columns[sub] : NULL;
     if (column)
         snprintf(out, size, "%s", column);
     else
-        snprintf(out, size, "last_%s%zu", term->kind == OBS_LAST_FILTERED ? "af" : "a", sub);
+        snprintf(out, size, "%s%zu", term->kind == OBS_CONSTANT ? "const" : term->kind == OBS_LAST_RAW ? "last_raw" :
+                 term->kind == OBS_LAST_FILTERED ? "last_af" : "last_a", sub);
 }
 
 void policy_obs_columns(const policy_config_t *cfg, size_t i, char *out, size_t size)
@@ -206,11 +211,11 @@ static void build_frame(const policy_config_t *cfg, policy_obs_t *s, const int16
         /* as the trainer's run_6500.py: start at neutral, slew toward the target every step */
         const policy_height_t *h = &cfg->height;
         double target = s->height_target_mm > 0 ? s->height_target_mm : h->neutral_mm;
-        target = policy_clamp(target, HEIGHT_MIN_MM, HEIGHT_MAX_MM);
+        target = policy_clamp(target, h->min_mm, h->max_mm);
         if (!s->have_height)
             s->height_mm = h->neutral_mm;
         s->have_height = true;
-        double step = HEIGHT_RATE_MM_S * cfg->period;
+        double step = h->rate_mm_s * cfg->period;
         s->height_mm += policy_clamp(target - s->height_mm, -step, step);
     }
 
@@ -218,28 +223,28 @@ static void build_frame(const policy_config_t *cfg, policy_obs_t *s, const int16
 
     for (size_t i = 0; i < cfg->n_terms; ++i) {
         const obs_term_t *t = cfg->terms + i;
-        double *out = frame + t->start;
+        double source[POLICY_TERM_MAX], *out = t->custom ? source : frame + t->start;
         switch (t->kind) {
         case OBS_GYRO:
-            memcpy(out, gyro, t->width * sizeof(double));
+            memcpy(out, gyro, t->source * sizeof(double));
             break;
         case OBS_GRAVITY:
         case OBS_GRAVITY_XY:
-            memcpy(out, gravity, t->width * sizeof(double));
+            memcpy(out, gravity, t->source * sizeof(double));
             break;
         case OBS_PITCH_RATE: out[0] = gyro[1]; break;
         case OBS_YAW_RATE: out[0] = gyro[2]; break;
         case OBS_JOINT_POS:
-            for (size_t j = 0; j < t->width; ++j)
+            for (size_t j = 0; j < t->source; ++j)
                 out[j] = obs.q[j] - t->reference[j];
             break;
         case OBS_JOINT_VEL:
-            memcpy(out, obs.w, t->width * sizeof(double));
+            memcpy(out, obs.w, t->source * sizeof(double));
             break;
         case OBS_LAST_ACTION:
         case OBS_LAST_FILTERED:
         case OBS_LAST_WHEEL_HIP_FILTERED:
-            memcpy(out, t->kind == OBS_LAST_ACTION ? last_action : s->filtered, t->width * sizeof(double));
+            memcpy(out, t->kind == OBS_LAST_ACTION ? last_action : s->filtered, t->source * sizeof(double));
             break;
         case OBS_LAST_KNEE_FILTERED:          /* actions 4, 5 (left_knee, right_knee): checked by the config */
             memcpy(out, s->filtered + 4, 2 * sizeof(double));
@@ -264,8 +269,17 @@ static void build_frame(const policy_config_t *cfg, policy_obs_t *s, const int16
             out[0] = gate_weight * sin(s->yaw - s->yaw_ref);
             out[1] = gate_weight == 1 ? cos(s->yaw - s->yaw_ref) : 1 + gate_weight * (cos(s->yaw - s->yaw_ref) - 1);
             break;
+        case OBS_LAST_RAW:
+            memcpy(out, s->raw_action, t->source * sizeof(double));
+            break;
+        case OBS_CONSTANT:
+            memcpy(out, t->constant, t->source * sizeof(double));
+            break;
         case OBS_TERM_COUNT: break;
         }
+        if (t->custom)
+            for (size_t j = 0; j < t->width; ++j)
+                frame[t->start + j] = policy_clamp(source[t->select[j]], t->clip[0], t->clip[1]) * t->scale[j];
         frame_phase(phase_times, OBS_TIME_SHARED_COUNT + i, &phase_start);
     }
 }
@@ -318,7 +332,7 @@ void policy_hold(const int16_t *feedback, int16_t out[ESP_ACTION_COUNT])
 int policy_stack_init(policy_stack_t *s, const policy_config_t *cfg)
 {
     *s = (policy_stack_t){0};
-    if (cfg->mean || cfg->cpu)
+    if (cfg->mean)
         s->frames = malloc(cfg->n_frame * cfg->history * sizeof(*s->frames));
     else
         s->quantized = malloc(cfg->n_obs * sizeof(*s->quantized));
@@ -330,7 +344,7 @@ int policy_stack_init(policy_stack_t *s, const policy_config_t *cfg)
     size_t out = 0;
     if (cfg->layout == POLICY_LAYOUT_KNEE109) {
         /* README of pose100_2499_va_recovery20: obs[0:100] the 4 frames newest first, obs[100:108] their
-         * [LK, RK] filter states in the same order, obs[108] the height input, 0 for these models */
+         * [LK, RK] filter states in the same order, obs[108] the height input: obs.context, else 0 */
         size_t at = 0;
         for (size_t f = 0; f < 4; ++f)
             for (size_t i = 0; i < 25; ++i)
@@ -338,7 +352,7 @@ int policy_stack_init(policy_stack_t *s, const policy_config_t *cfg)
         for (size_t f = 0; f < 4; ++f)
             for (size_t i = 25; i < 27; ++i)
                 s->order[at++] = (cfg->history - 1 - f) * cfg->n_frame + i;
-        s->order[at++] = POLICY_ZERO_INPUT;
+        s->order[at++] = POLICY_ZERO_INPUT;         /* not used with obs.context: see input_value */
         return at == cfg->n_obs ? 0 : (policy_stack_free(s), -1);
     }
     if (cfg->layout == POLICY_LAYOUT_COMPACT132) {
@@ -511,8 +525,25 @@ int policy_quantize(policy_stack_t *s, const policy_config_t *cfg, const double 
 }
 
 void policy_dequantize(const policy_config_t *cfg, const int16_t *raw, double scale,
-                       int32_t zero, double *action)
+                       int32_t zero, double *output, double *action)
 {
-    for (size_t i = 0; i < cfg->n_actions; ++i)
-        action[i] = policy_clamp(((double)raw[i] - zero) * scale, cfg->clip_lo[i], cfg->clip_hi[i]);
+    for (size_t i = 0; i < cfg->n_actions; ++i) {
+        output[i] = ((double)raw[i] - zero) * scale;
+        action[i] = policy_clamp(output[i], cfg->clip_lo[i], cfg->clip_hi[i]);
+    }
+}
+
+void policy_normalize(const policy_config_t *cfg, const float *obs, float *out)
+{
+    for (size_t i = 0; i < cfg->n_obs; ++i)
+        out[i] = cfg->mean ? (float)((obs[i] - cfg->mean[i]) / cfg->divisor[i]) : obs[i];
+}
+
+void policy_normalize_quantized(const policy_config_t *cfg, const float *obs, double scale, int32_t zero,
+                                int16_t *out)
+{
+    for (size_t i = 0; i < cfg->n_obs; ++i) {
+        double value = cfg->mean ? (obs[i] - cfg->mean[i]) / cfg->divisor[i] : obs[i];
+        out[i] = quantized_value(value / scale, zero, (double)INT16_MIN - zero, (double)INT16_MAX - zero);
+    }
 }
