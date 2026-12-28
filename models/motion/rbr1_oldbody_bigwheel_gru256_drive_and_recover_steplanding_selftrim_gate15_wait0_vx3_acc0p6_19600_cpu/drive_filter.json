@@ -1,0 +1,22 @@
+{
+ "wheel_radius": 0.0355,
+ "odom_to_real": 1.3802816901408452,
+ "trip_sin": 0.42261826174069944,
+ "shut_ticks": 50,
+ "calm_ticks": 26.0,
+ "min_coast": 99.0,
+ "vx_max": 3,
+ "wz_max": 3.1416,
+ "vx_step": 0.006,
+ "wz_step": 0.015,
+ "release_stick": 0.05,
+ "centri": 2.8,
+ "coast_step": 0.01,
+ "gate_deg": 15.0,
+ "gate_ticks": 25.0,
+ "gate_rate": 0.55,
+ "trim_kp": 10.0,
+ "trim_ki": 2.0,
+ "trim_rate": 2.0,
+ "trim_max": 2.0
+}
